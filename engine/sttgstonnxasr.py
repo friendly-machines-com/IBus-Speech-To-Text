@@ -17,12 +17,13 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import logging
+import os
 import threading
 import queue
 import numpy as np
 import gc
 
-from gi.repository import Gst, GLib
+from gi.repository import Gio, Gst, GLib
 from sttutils import *
 from sttgstbase import STTGstBase
 from sttcurrentlocale import stt_current_locale
@@ -30,6 +31,29 @@ from sttonnxasrmodel import STTOnnxAsrModel
 from sttvad import STTPauseBuffer, STTVad
 
 LOG_MSG = logging.getLogger()
+
+
+def _load_recognizer(model_name):
+    import onnx_asr
+    import onnxruntime as ort
+
+    settings = Gio.Settings.new('org.freedesktop.ibus.engine.stt')
+    threads = settings.get_int('onnxasr-threads')
+    if threads and hasattr(os, 'sched_getaffinity'):
+        threads = min(threads, len(os.sched_getaffinity(0)))
+    model = ort.SessionOptions()
+    model.intra_op_num_threads = threads
+    # Dictation is bursty. Sleep instead of occupying CPUs between operations.
+    model.add_session_config_entry('session.intra_op.allow_spinning', '0')
+
+    # onnx-asr creates a session for each resampling rate, even though
+    # GStreamer already supplies 16 kHz. Don't allocate a pool per rate.
+    resampler = ort.SessionOptions()
+    resampler.intra_op_num_threads = 1
+    return onnx_asr.load_model(
+        model_name, sess_options=model,
+        resampler_config={'sess_options': resampler, 'providers': ['CPUExecutionProvider']})
+
 
 class STTGstOnnxAsr(STTGstBase):
     __gtype_name__ = 'STTGstOnnxAsr'
@@ -130,10 +154,8 @@ class STTGstOnnxAsr(STTGstBase):
     def _load_model_thread(self, model_name, restore_state, generation):
         recognizer = None
         try:
-            import onnx_asr
-
             LOG_MSG.info("Loading onnx-asr model: %s", model_name)
-            recognizer = onnx_asr.load_model(model_name)
+            recognizer = _load_recognizer(model_name)
             LOG_MSG.info("onnx-asr model loaded successfully")
 
         except Exception as e:

@@ -56,6 +56,12 @@
       <default>'None'</default>
       <description>A JSON formatted string that is used to associate locales with their onnx-asr models. It can be the name of a pre-configured model or a HuggingFace repository ID.</description>
     </key>
+    <key type="i" name="onnxasr-threads">
+      <range min="0" max="256"/>
+      <default>6</default>
+      <summary>CPU threads per ONNX ASR operation</summary>
+      <description>Maximum number of threads for each model operation. Zero lets ONNX Runtime choose. Changes take effect the next time the model loads.</description>
+    </key>
     <key type="s" name="moonshine-models">
       <summary>Names or paths of Moonshine models</summary>
       <default>'None'</default>

@@ -216,6 +216,10 @@ class IMApplication(Gio.Application):
         return GLib.SOURCE_REMOVE
 
 if __name__ == "__main__":
+    # Set this before any backend imports NumPy, even if the user switches
+    # to ONNX later. Leave CPU parallelism to the recognizer, not the small
+    # matrix multiplications in audio preprocessing.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     LOG_MSG=logging.getLogger()
     msg_handler=logging.StreamHandler()
     msg_formatter=logging.Formatter('%(levelname)s: \t'

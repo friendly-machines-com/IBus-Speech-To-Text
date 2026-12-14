@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import importlib.util
 import os
 import unittest
 from types import SimpleNamespace
@@ -8,10 +9,32 @@ import gi
 import numpy as np
 
 gi.require_version('Gst', '1.0')
-from gi.repository import Gst
+from gi.repository import Gio, Gst
 
-from sttgstonnxasr import STTGstOnnxAsr
+from sttgstonnxasr import STTGstOnnxAsr, _load_recognizer
 from test_pause_buffer import silence, tone
+
+
+@unittest.skipUnless(os.getenv('GSETTINGS_BACKEND') == 'memory', 'use tests/run')
+@unittest.skipUnless(importlib.util.find_spec('onnx_asr'), 'requires onnx-asr')
+class OnnxThreadsTest(unittest.TestCase):
+    @patch('onnx_asr.load_model')
+    def test_model_and_resampler_use_separate_options(self, load):
+        settings = Gio.Settings.new('org.freedesktop.ibus.engine.stt')
+        self.addCleanup(settings.reset, 'onnxasr-threads')
+        self.assertEqual(settings.get_int('onnxasr-threads'), 6)
+        for requested, available, expected in [(6, 16, 6), (6, 2, 2), (3, 8, 3), (0, 8, 0)]:
+            with self.subTest(requested=requested, available=available):
+                settings.set_int('onnxasr-threads', requested)
+                with patch('os.sched_getaffinity', return_value=set(range(available)), create=True):
+                    self.assertIs(_load_recognizer('example'), load.return_value)
+                options = load.call_args.kwargs
+                model = options['sess_options']
+                self.assertEqual(model.intra_op_num_threads, expected)
+                self.assertEqual(model.get_session_config_entry('session.intra_op.allow_spinning'), '0')
+                resampler = options['resampler_config']
+                self.assertEqual(resampler['sess_options'].intra_op_num_threads, 1)
+                self.assertEqual(resampler['providers'], ['CPUExecutionProvider'])
 
 
 @unittest.skipUnless(os.getenv('GSETTINGS_BACKEND') == 'memory', 'use tests/run')
