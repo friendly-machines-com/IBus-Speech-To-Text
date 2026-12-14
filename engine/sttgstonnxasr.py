@@ -28,13 +28,13 @@ from sttutils import *
 from sttgstbase import STTGstBase
 from sttcurrentlocale import stt_current_locale
 from sttonnxasrmodel import STTOnnxAsrModel
+from sttonnxasrmodelmanagers import load_onnxasr_model
 from sttvad import STTPauseBuffer, STTVad
 
 LOG_MSG = logging.getLogger()
 
 
 def _load_recognizer(model_name):
-    import onnx_asr
     import onnxruntime as ort
 
     settings = Gio.Settings.new('org.freedesktop.ibus.engine.stt')
@@ -50,7 +50,7 @@ def _load_recognizer(model_name):
     # GStreamer already supplies 16 kHz. Don't allocate a pool per rate.
     resampler = ort.SessionOptions()
     resampler.intra_op_num_threads = 1
-    return onnx_asr.load_model(
+    return load_onnxasr_model(
         model_name, sess_options=model,
         resampler_config={'sess_options': resampler, 'providers': ['CPUExecutionProvider']})
 

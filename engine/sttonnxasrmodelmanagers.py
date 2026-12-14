@@ -34,9 +34,21 @@ HF_CACHE_DIR = Path(os.getenv('HF_HUB_CACHE', os.getenv('HUGGINGFACE_HUB_CACHE',
 # incomplete downloads out of both the chooser and the separate IBus process.
 _INCOMPLETE = '.ibus-stt-incomplete'
 
-# onnx-asr model catalog: name -> (locale, size, repo_id)
+# Keep the original settings key and Hugging Face cache for FP32. The INT8
+# name is an IBus choice, not a second alias understood by onnx-asr.
+PARAKEET_FP32 = 'nemo-parakeet-tdt-0.6b-v3'
+PARAKEET_INT8 = 'nemo-parakeet-tdt-0.6b-v3-int8'
+_PARAKEET_FILES = {
+    PARAKEET_INT8: ('config.json', 'vocab.txt', 'encoder-model.int8.onnx',
+                    'decoder_joint-model.int8.onnx'),
+    PARAKEET_FP32: ('config.json', 'vocab.txt', 'encoder-model.onnx',
+                    'encoder-model.onnx.data', 'decoder_joint-model.onnx'),
+}
+
+# Catalog order is presentation order, not an automatic selection.
 ONNXASR_MODELS = {
-    "nemo-parakeet-tdt-0.6b-v3": ("multilingual", "~300 MB", "istupakov/parakeet-tdt-0.6b-v3-onnx"),
+    PARAKEET_INT8: ("multilingual", "~670 MB", "istupakov/parakeet-tdt-0.6b-v3-onnx"),
+    PARAKEET_FP32: ("multilingual", "~2.55 GB", "istupakov/parakeet-tdt-0.6b-v3-onnx"),
     "nemo-parakeet-tdt-0.6b-v2": ("en", "~300 MB", "istupakov/parakeet-tdt-0.6b-v2-onnx"),
     "nemo-parakeet-ctc-0.6b": ("en", "~250 MB", "istupakov/parakeet-ctc-0.6b-onnx"),
     "nemo-parakeet-rnnt-0.6b": ("en", "~250 MB", "istupakov/parakeet-rnnt-0.6b-onnx"),
@@ -56,6 +68,48 @@ ONNXASR_MODELS = {
 def _repo_cache_path(repo_id):
     """Get the HuggingFace cache path for a repo ID."""
     return HF_CACHE_DIR / ("models--" + repo_id.replace("/", "--"))
+
+
+def _model_cache_path(name):
+    if name == PARAKEET_INT8:
+        # Never put both precisions under one removable cache directory. This
+        # name does not match the Hub's models--* repository naming scheme.
+        return HF_CACHE_DIR / 'ibus-stt-parakeet-tdt-0.6b-v3-int8'
+    return _repo_cache_path(ONNXASR_MODELS[name][2])
+
+
+def load_onnxasr_model(name, **options):
+    import onnx_asr
+    if name == PARAKEET_INT8:
+        return onnx_asr.load_model(PARAKEET_FP32, path=_model_cache_path(name),
+                                   quantization='int8', **options)
+    return onnx_asr.load_model(name, **options)
+
+
+def _parakeet_ready(name, directory):
+    # The legacy Hub loader uses refs/main, not any old snapshot or a union
+    # of files from different revisions. INT8 is a self-contained local_dir.
+    try:
+        if name == PARAKEET_FP32:
+            revision = (directory / 'refs' / 'main').read_text(encoding='ascii').strip()
+            if len(revision) != 40 or any(c not in '0123456789abcdef' for c in revision):
+                return False
+            directory = directory / 'snapshots' / revision
+        return all((directory / f).is_file() and (directory / f).stat().st_size
+                   for f in _PARAKEET_FILES[name])
+    except (OSError, UnicodeError):
+        return False
+
+
+def _download_parakeet(name, directory):
+    # Fetch only the requested files. Loading a second recognizer just to
+    # download its weights would temporarily consume several GiB of RAM.
+    from huggingface_hub import snapshot_download
+    destination = {'local_dir': directory} if name == PARAKEET_INT8 else {'cache_dir': HF_CACHE_DIR}
+    snapshot_download(ONNXASR_MODELS[name][2], allow_patterns=list(_PARAKEET_FILES[name]),
+                      **destination)
+    if not _parakeet_ready(name, directory):
+        raise OSError('Incomplete Parakeet download')
 
 
 def _is_repo_cached(repo_id):
@@ -113,14 +167,16 @@ class STTOnnxAsrModelDescription(GObject.Object):
     def _download_model_thread(self, model_name, status):
         success = False
         try:
-            import onnx_asr
-
             if not status.is_cancelled():
                 # Leave the marker in place after failure or cancellation. A
                 # subsequent attempt can reuse the files already downloaded.
-                marker = _repo_cache_path(self.repo_id) / _INCOMPLETE
+                directory = _model_cache_path(model_name)
+                marker = directory / _INCOMPLETE
                 marker.mkdir(parents=True, exist_ok=True)
-                onnx_asr.load_model(model_name)
+                if model_name in _PARAKEET_FILES:
+                    _download_parakeet(model_name, directory)
+                else:
+                    load_onnxasr_model(model_name)
                 if not status.is_cancelled():
                     marker.rmdir()
                     success = True
@@ -158,11 +214,11 @@ class STTOnnxAsrModelDescription(GObject.Object):
         if self.custom is True:
             return
 
-        if not self.repo_id:
+        if self.name not in ONNXASR_MODELS or self._operation is not None:
             return
 
         import shutil
-        cache_path = _repo_cache_path(self.repo_id)
+        cache_path = _model_cache_path(self.name)
         if cache_path.is_dir():
             try:
                 shutil.rmtree(cache_path)
@@ -187,14 +243,14 @@ class STTOnnxAsrLocalModelManager(GObject.Object):
         self._models_dict = {}
         self._locales_dict = {}
         self._custom_models = {}
-        self._repos = {_repo_cache_path(repo_id).name: repo_id
-                       for _, _, repo_id in ONNXASR_MODELS.values()}
+        self._repos = {_model_cache_path(name).name: repo_id
+                       for name, (_, _, repo_id) in ONNXASR_MODELS.items()}
         try:
             HF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         except OSError as error:
             LOG_MSG.warning("Cannot create Hugging Face cache: %s", error)
         self._monitor = self._watch_directory(HF_CACHE_DIR, self._cache_dir_changed_cb)
-        for repo_id in self._repos.values():
+        for repo_id in dict.fromkeys(self._repos.values()):
             self.refresh_repo(repo_id)
 
     def _add_model_description_to_locale(self, model_desc):
@@ -227,24 +283,33 @@ class STTOnnxAsrLocalModelManager(GObject.Object):
         if file.get_basename() == _INCOMPLETE:
             self.refresh_repo(repo_id)
 
-    def refresh_repo(self, repo_id):
-        """Reconcile the catalog with disk, emitting each transition once."""
-        repo = _repo_cache_path(repo_id)
-        # The hub monitor is not recursive. Watch the repository *before*
+    def _check_cache(self, name, repo_id, repo):
+        # The hub monitor is not recursive. Watch each variant *before*
         # checking for completion so we cannot miss the downloader finishing.
         exists = repo.is_dir()
-        if exists and repo_id not in self._repo_monitors:
+        if exists and repo not in self._repo_monitors:
             monitor = self._watch_directory(repo, self._repo_changed_cb, repo_id)
             if monitor is not None:
-                self._repo_monitors[repo_id] = monitor
+                self._repo_monitors[repo] = monitor
 
-        cached = exists and _is_repo_cached(repo_id)
+        if name in _PARAKEET_FILES:
+            cached = exists and not (repo / _INCOMPLETE).exists() and _parakeet_ready(name, repo)
+        else:
+            cached = exists and _is_repo_cached(repo_id)
         if cached or not exists:
-            monitor = self._repo_monitors.pop(repo_id, None)
+            monitor = self._repo_monitors.pop(repo, None)
             if monitor is not None:
                 monitor.cancel()
+        return cached
+
+    def refresh_repo(self, repo_id):
+        """Reconcile the catalog with disk, emitting each transition once."""
         for name, (locale, size, model_repo) in ONNXASR_MODELS.items():
-            if model_repo != repo_id or cached == (name in self._models_dict):
+            if model_repo != repo_id:
+                continue
+            repo = _model_cache_path(name)
+            cached = self._check_cache(name, repo_id, repo)
+            if cached == (name in self._models_dict):
                 continue
 
             if cached:

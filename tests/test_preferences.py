@@ -41,18 +41,18 @@ class PreferencesTest(unittest.TestCase):
                         if isinstance(w, config.STTModelChooserDialog) and w.get_visible())
 
         dialog = chooser()
-        row = next(iter(dialog._model_dict.values()))
+        row = next(r for r in dialog._model_dict.values()
+                   if r.get_desc().name == managers.PARAKEET_INT8)
         desc = row.get_desc()
         row.check_button.set_active(True)
         self.assertEqual(window.model_info_row.get_title(), desc.name)
         self.assertIsNotNone(window._no_model_toast)
 
-        def load(name):
-            snap = managers._repo_cache_path(desc.repo_id) / 'snapshots' / 'revision'
-            snap.mkdir(parents=True)
-            (snap / 'model.onnx').touch()
+        def fetch(repo_id, *, allow_patterns, local_dir):
+            for name in allow_patterns:
+                (local_dir / name).write_bytes(b'test')
 
-        with patch.dict(sys.modules, onnx_asr=SimpleNamespace(load_model=load)):
+        with patch.dict(sys.modules, huggingface_hub=SimpleNamespace(snapshot_download=fetch)):
             row.model_button.emit('clicked')
             dialog.get_widget_for_response(Gtk.ResponseType.CLOSE).emit('clicked')
             self.assertFalse(dialog.get_visible())
