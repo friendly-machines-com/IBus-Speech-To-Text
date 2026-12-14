@@ -41,11 +41,21 @@ class PreferencesTest(unittest.TestCase):
                         if isinstance(w, config.STTModelChooserDialog) and w.get_visible())
 
         dialog = chooser()
-        row = next(r for r in dialog._model_dict.values()
-                   if r.get_desc().name == managers.PARAKEET_INT8)
+        rows = {r.get_desc().name: r for r in dialog._model_dict.values()}
+        row = rows[managers.PARAKEET_INT8]
+        full = rows[managers.PARAKEET_FP32]
+        self.assertIn('INT8', row.get_title())
+        self.assertIn('670 MB', row.get_subtitle())
+        self.assertIn('FP32', full.get_title())
+        self.assertIn('2.55 GB', full.get_subtitle())
+        self.assertFalse(row.check_button.get_active())
+        self.assertFalse(full.check_button.get_active())
+        full.check_button.set_active(True)
+        self.assertIn('FP32', window.model_info_row.get_title())
         desc = row.get_desc()
         row.check_button.set_active(True)
-        self.assertEqual(window.model_info_row.get_title(), desc.name)
+        self.assertFalse(full.check_button.get_active())
+        self.assertIn('INT8', window.model_info_row.get_title())
         self.assertIsNotNone(window._no_model_toast)
 
         def fetch(repo_id, *, allow_patterns, local_dir):
@@ -64,7 +74,7 @@ class PreferencesTest(unittest.TestCase):
             GLib.source_remove(timer)
 
         self.assertIsNone(window._no_model_toast)
-        self.assertEqual(window.model_info_row.get_title(), desc.name)
+        self.assertIn('INT8', window.model_info_row.get_title())
         window.change_model_button.emit('clicked')
         dialog = chooser()
         row = dialog._model_dict[id(desc)]

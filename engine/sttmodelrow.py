@@ -31,6 +31,8 @@ from sttutils import *
 from sttvoskmodelmanagers import STTDownloadState
 from sttwhispermodelmanagers import STTWhisperModelDescription
 from sttmoonshinemodelmanagers import STTMoonshineModelDescription
+from sttonnxasrmodelmanagers import (STTOnnxAsrModelDescription, PARAKEET_INT8,
+                                    PARAKEET_FP32, onnxasr_display_name)
 
 LOG_MSG=logging.getLogger()
 
@@ -129,13 +131,15 @@ class STTModelRow(Adw.ActionRow):
             self._update_active_status()
             return
 
-        # if there no path there has to be a URL
+        name = self._desc.name
+        if isinstance(self._desc, STTOnnxAsrModelDescription):
+            name = onnxasr_display_name(name)
         if self._desc.paths in [None,[]]:
-            title=_("%s - available for download") % self._desc.name
+            title=_("%s - available for download") % name
             self.model_button.set_property("icon_name", "folder-download-symbolic")
             self.model_button.set_tooltip_text(_("Download model"))
         else:
-            title=_("%s - available on this computer") % self._desc.name
+            title=_("%s - available on this computer") % name
             self.model_button.set_property("icon_name", "edit-delete-symbolic")
             self.model_button.set_tooltip_text(_("Delete model"))
 
@@ -150,6 +154,14 @@ class STTModelRow(Adw.ActionRow):
             description = _("Download failed. Click the download button to try again.")
         elif self._desc.is_obsolete == True:
             description=_("This model is obsolete - %s") % size
+        elif isinstance(self._desc, STTOnnxAsrModelDescription):
+            if self._desc.name == PARAKEET_INT8:
+                description = _("Multilingual · %s · Recommended for speed and lower memory use") % size
+            elif self._desc.name == PARAKEET_FP32:
+                description = _("Multilingual · %s · Full precision") % size
+            else:
+                language = _("Multilingual") if self._desc.locale == 'multilingual' else self._desc.locale.upper()
+                description = _("%s · %s") % (language, size)
         elif isinstance(self._desc, STTWhisperModelDescription):
             model_type = (self._desc.type or "").lower()
             if model_type in ("large-v1", "large-v2", "large-v3", "large-v3-turbo"):

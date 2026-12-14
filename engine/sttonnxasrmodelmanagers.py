@@ -70,6 +70,14 @@ def _repo_cache_path(repo_id):
     return HF_CACHE_DIR / ("models--" + repo_id.replace("/", "--"))
 
 
+def onnxasr_display_name(name):
+    if name == PARAKEET_INT8:
+        return 'Parakeet TDT 0.6B v3 · INT8'
+    if name == PARAKEET_FP32:
+        return 'Parakeet TDT 0.6B v3 · FP32'
+    return name
+
+
 def _model_cache_path(name):
     if name == PARAKEET_INT8:
         # Never put both precisions under one removable cache directory. This

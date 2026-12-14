@@ -34,6 +34,7 @@ from sttshortcutrow import STTShortcutRow
 from sttshortcutdialog import STTShortcutDialog
 
 from sttcurrentlocale import stt_current_locale
+from sttonnxasrmodelmanagers import onnxasr_display_name
 from sttmodelchooserdialog import STTModelChooserDialog
 
 from sttbackenddeps import (STT_DEFAULT_BACKEND,
@@ -358,6 +359,8 @@ class STTConfigDialog (Adw.Window):
 
         if self._model is None or not self._model.available():
             name = self._model.get_name() if self._model is not None else None
+            if backend == 'onnxasr':
+                name = onnxasr_display_name(name)
             self.model_info_row.set_title(name or _("No model selected"))
             self.model_info_row.set_subtitle(
                 _("The selected model is not available locally") if name else
@@ -379,7 +382,8 @@ class STTConfigDialog (Adw.Window):
         manager = stt_backend_model_manager(backend)
         desc = manager.get_model_description(model_name) if manager else None
 
-        self.model_info_row.set_title(model_name)
+        self.model_info_row.set_title(
+            onnxasr_display_name(model_name) if backend == 'onnxasr' else model_name)
 
         if backend == "moonshine":
             if desc is None:
