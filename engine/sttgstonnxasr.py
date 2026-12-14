@@ -27,6 +27,7 @@ from sttutils import *
 from sttgstbase import STTGstBase
 from sttcurrentlocale import stt_current_locale
 from sttonnxasrmodel import STTOnnxAsrModel
+from sttvad import STTPauseBuffer, STTVad
 
 LOG_MSG = logging.getLogger()
 
@@ -74,21 +75,16 @@ class STTGstOnnxAsr(STTGstBase):
         self._model = None
         self._recognizer = None
         self._load_generation = 0
-        self._set_model()
 
-        self._audio_buffer = []
-        self._buffer_duration = 0.0
-        self._max_buffer_duration = 6.0
-        self._min_buffer_duration = 2.0
-        self._sample_rate = 16000
-        self._processing = False
-        self._buffer_session = 0
+        self._audio_buffer = STTPauseBuffer()
+        self._sample_rate = STTVad.SAMPLE_RATE
         self._process_queue = queue.Queue()
         self._process_thread = None
         self._stop_processing = False
 
         self._use_partial_results = False
         self._audio_lock = threading.Lock()
+        self._set_model()
 
     def __del__(self):
         LOG_MSG.info("OnnxAsr __del__")
@@ -159,12 +155,13 @@ class STTGstOnnxAsr(STTGstBase):
         return False
 
     def _set_model_path(self):
+        self._recognizer = None
+        self.discard_pending()
         if self._model is None or self._model.available() is False:
             LOG_MSG.info("model not available (%s - %s)",
                         self._model.get_name() if self._model else "None",
                         self._model.get_path() if self._model else "None")
             self._load_generation += 1
-            self._recognizer = None
             self.emit("model-changed")
             return
 
@@ -176,7 +173,6 @@ class STTGstOnnxAsr(STTGstBase):
             self.pipeline.set_state(Gst.State.READY)
 
         self._load_generation += 1
-        self._recognizer = None
         threading.Thread(target=self._load_model_thread,
                          args=(model_name, state, self._load_generation),
                          daemon=True).start()
@@ -221,57 +217,27 @@ class STTGstOnnxAsr(STTGstBase):
         if not success:
             return Gst.FlowReturn.OK
 
-        audio_data = np.frombuffer(map_info.data, dtype=np.int16)
-        buf.unmap(map_info)
+        try:
+            # Own the samples before GStreamer unmaps or recycles the buffer.
+            audio = np.frombuffer(map_info.data, dtype='<i2').astype(np.float32)
+            audio /= 32768.0
+        finally:
+            buf.unmap(map_info)
 
         with self._audio_lock:
-            if session != self._session_id:
-                LOG_MSG.debug("focus changed while this audio was read, "
-                              "dropping it")
+            if session != self._session_id or self._recognizer is None or self._stop_processing:
                 return Gst.FlowReturn.OK
-            # Keep buffered audio tagged with its original session
-            if len(self._audio_buffer) == 0:
-                self._buffer_session = session
-
-            self._audio_buffer.append(audio_data)
-            self._buffer_duration += len(audio_data) / self._sample_rate
-            trigger_process = self._buffer_duration >= self._max_buffer_duration
-
-        if trigger_process:
-            self._process_audio_buffer()
+            for segment in self._audio_buffer.process(audio):
+                self._queue_audio(segment)
 
         return Gst.FlowReturn.OK
 
-    def _process_audio_buffer(self, force=False):
-        """Process accumulated audio buffer."""
-        with self._audio_lock:
-            if len(self._audio_buffer) == 0:
-                return
-
-            if not force and self._buffer_duration < self._min_buffer_duration:
-                LOG_MSG.debug("Buffer too short (%.2fs), waiting for more audio", self._buffer_duration)
-                return
-
-            if self._recognizer is None:
-                LOG_MSG.warning("onnx-asr model not loaded")
-                self._audio_buffer.clear()
-                self._buffer_duration = 0.0
-                return
-
-            audio = np.concatenate(self._audio_buffer)
-            self._audio_buffer.clear()
-            self._buffer_duration = 0.0
-
-            LOG_MSG.debug("Processing audio buffer: %d samples (%.2f seconds)",
-                         len(audio), len(audio) / self._sample_rate)
-
-            audio_float = audio.astype(np.float32) / 32768.0
-
-            self._process_queue.put((audio_float, self._buffer_session))
-
-            if self._process_thread is None or not self._process_thread.is_alive():
-                self._process_thread = threading.Thread(target=self._process_worker, daemon=True)
-                self._process_thread.start()
+    def _queue_audio(self, audio):
+        # Called under _audio_lock so a focus change cannot retag old audio.
+        self._process_queue.put((audio, self._session_id))
+        if self._process_thread is None or not self._process_thread.is_alive():
+            self._process_thread = threading.Thread(target=self._process_worker, daemon=True)
+            self._process_thread.start()
 
     def _process_worker(self):
         """Background worker to process audio."""
@@ -321,24 +287,18 @@ class STTGstOnnxAsr(STTGstBase):
         return False
 
     def discard_pending(self):
-    # Invalidate the session and clear accumulated ONNX audio
-
-        # Reset the buffer and its session together
         with self._audio_lock:
             super().discard_pending()
-
-            self._audio_buffer.clear()
-            self._buffer_duration = 0.0
-            self._buffer_session = self._session_id
-
+            self._audio_buffer.reset()
 
     def get_final_results(self):
-        # Let the worker finish asynchronously so IBus can handle key events
-        if self._recognizer is None or self._stop_processing:
-            LOG_MSG.debug("no recognizer to flush")
-            return
-
-        self._process_audio_buffer(force=True)
+        # Stop commits the tail, even for speech the detector did not hear.
+        with self._audio_lock:
+            if self._recognizer is None or self._stop_processing:
+                return
+            audio = self._audio_buffer.flush()
+            if audio is not None:
+                self._queue_audio(audio)
 
     def get_results(self):
         pass

@@ -11,8 +11,8 @@ _SPEECH_BAND_HZ   = 3000.0
 
 
 class STTVad:
-    _ENERGY_CHUNK_SAMPLES = 320
-    SAMPLE_RATE           = 16000
+    FRAME_SAMPLES = 320
+    SAMPLE_RATE   = 16000
 
     def __init__(
         self,
@@ -36,7 +36,7 @@ class STTVad:
         self._max_speech_samples = int(max_speech_duration_s  * self.SAMPLE_RATE)
         self._min_voiced_samples = int(min_voiced_duration_ms * self.SAMPLE_RATE / 1000)
 
-        self._chunk_size = self._ENERGY_CHUNK_SAMPLES
+        self._chunk_size = self.FRAME_SAMPLES
         chunk_ms = self._chunk_size * 1000 // self.SAMPLE_RATE
 
         self._onset_chunks = max(1, int(onset_duration_ms) // chunk_ms)
@@ -189,3 +189,43 @@ class STTVad:
         self._speech_samples = 0
         self._voiced_samples = 0
         return segment
+
+
+class STTPauseBuffer:
+    """Use detected pauses as cut points, never as a filter for quiet speech."""
+
+    def __init__(self):
+        # Count a returning voice on its first 20 ms frame. Waiting for the
+        # default 60 ms onset would cut into a word after a 380 ms pause.
+        self._vad = STTVad(silence_duration_ms=400, onset_duration_ms=20)
+        self._limit = 6 * STTVad.SAMPLE_RATE
+        self._chunks = []
+        self._samples = 0
+
+    def reset(self):
+        self._vad.reset()
+        self._chunks.clear()
+        self._samples = 0
+
+    def process(self, audio):
+        # A capture packet can end mid-frame or contain the next utterance.
+        # Stop exactly at the detector's frame boundary, not the end of the packet.
+        completed = []
+        while len(audio):
+            size = STTVad.FRAME_SAMPLES - self._samples % STTVad.FRAME_SAMPLES
+            chunk, audio = audio[:size], audio[size:]
+            if not self._samples and not chunk.any():
+                continue  # Digital silence while idle does not start the clock.
+            self._chunks.append(chunk)
+            self._samples += len(chunk)
+            if self._vad.process(chunk) or self._samples >= self._limit:
+                completed.append(self.flush())
+        return completed
+
+    def flush(self):
+        if not self._samples:
+            return None
+        # Keep the original samples, including any speech below the VAD threshold.
+        audio = np.concatenate(self._chunks)
+        self.reset()
+        return audio
